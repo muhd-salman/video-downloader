@@ -1,24 +1,27 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Local Batch m3u8 Downloader</title>
     <style>
       body {
-        font-family: system-ui, sans-serif;
-        max-width: 860px;
-        margin: 32px auto;
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+        max-width: 900px;
+        margin: 28px auto;
         padding: 0 16px;
         background: #0f1115;
         color: #f1f5f9;
       }
       h2 {
-        margin-bottom: 6px;
+        margin: 0 0 6px;
       }
       .hint {
         color: #94a3b8;
         font-size: 13px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
       textarea,
       input,
@@ -26,7 +29,7 @@
       button {
         width: 100%;
         box-sizing: border-box;
-        padding: 10px;
+        padding: 10px 12px;
         margin: 6px 0;
         border-radius: 8px;
         border: 1px solid #2b3242;
@@ -35,16 +38,30 @@
         font-size: 14px;
       }
       textarea {
-        height: 140px;
-        font-family: ui-monospace, monospace;
+        height: 150px;
+        font-family: ui-monospace, SFMono-Regular, monospace;
       }
       .row {
         display: flex;
         gap: 10px;
         align-items: center;
+        flex-wrap: wrap;
       }
       .row > * {
         flex: 1;
+        min-width: 180px;
+      }
+      .check-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        color: #cbd5e1;
+        margin: 4px 0 8px;
+      }
+      .check-row input {
+        width: auto;
+        margin: 0;
       }
       button {
         background: #2563eb;
@@ -54,6 +71,12 @@
       }
       button:hover {
         background: #1d4ed8;
+      }
+      button.secondary {
+        background: #334155;
+      }
+      button.secondary:hover {
+        background: #475569;
       }
       .card {
         background: #181c24;
@@ -75,9 +98,17 @@
       .meta {
         display: flex;
         justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
         font-size: 12px;
         color: #94a3b8;
-        margin-top: 4px;
+        margin-top: 6px;
+      }
+      .err-msg {
+        color: #fca5a5;
+        font-size: 12px;
+        margin-top: 6px;
+        word-break: break-word;
       }
       .done {
         color: #22c55e;
@@ -88,18 +119,21 @@
       .merging {
         color: #facc15;
       }
+      .downloading {
+        color: #60a5fa;
+      }
     </style>
   </head>
   <body>
     <h2>Local Batch HLS / m3u8 Downloader</h2>
     <div class="hint">
-      Har line mein 1 link dalein. Naam dena ho to
-      <code>lecture1 | https://...m3u8</code> likhein.
+      Har line mein 1 link dalein. Custom naam ke liye:
+      <code>lecture1 | https://embed-ssl.wistia.com/deliveries/xxxx.m3u8</code>
     </div>
 
     <textarea
       id="links"
-      placeholder="lecture1 | https://embed-ssl.wistia.com/deliveries/abc.m3u8
+      placeholder="lecture1 | https://embed-ssl.wistia.com/deliveries/xxxx.m3u8
 lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
     ></textarea>
 
@@ -117,7 +151,28 @@ lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
       </select>
     </div>
 
-    <button id="startBtn">Start Batch Download to ~/Downloads</button>
+    <div class="row">
+      <button type="button" id="probeBtn" class="secondary">
+        1. Check Available Qualities
+      </button>
+      <select id="quality">
+        <option value="bv*+ba/b">Best Auto (Audio + Video)</option>
+        <option value="bv*[height<=1080]+ba/b[height<=1080]">1080p</option>
+        <option value="bv*[height<=720]+ba/b[height<=720]">720p</option>
+        <option value="bv*[height<=480]+ba/b[height<=480]">480p</option>
+        <option value="bv*[height<=360]+ba/b[height<=360]">360p</option>
+      </select>
+    </div>
+
+    <label class="check-row">
+      <input type="checkbox" id="reencode" />
+      Force universal H.264 + AAC re-encode (agar QuickTime/player mein audio ya
+      video issue aaye)
+    </label>
+
+    <button type="button" id="startBtn">
+      2. Start Batch Download to ~/Downloads
+    </button>
     <div id="list"></div>
 
     <script>
@@ -131,31 +186,105 @@ lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
         return `${m}:${s}`;
       }
 
-      function createCard(name, url) {
+      function extractFirstUrl() {
+        const raw = document.getElementById("links").value.trim();
+        if (!raw) return "";
+        const firstLine = raw
+          .split("\n")
+          .map((l) => l.trim())
+          .find(Boolean);
+        if (!firstLine) return "";
+        return firstLine.includes("|")
+          ? firstLine.split("|").slice(1).join("|").trim()
+          : firstLine;
+      }
+
+      document.getElementById("probeBtn").onclick = async () => {
+        const url = extractFirstUrl();
+        if (!url) return alert("Pehle kam az kam 1 link paste karein.");
+
+        const referer =
+          document.getElementById("referer").value.trim() ||
+          "https://fast.wistia.net/";
+        const sel = document.getElementById("quality");
+        const btn = document.getElementById("probeBtn");
+
+        btn.disabled = true;
+        btn.textContent = "Checking...";
+        sel.innerHTML = '<option value="bv*+ba/b">Checking formats...</option>';
+
+        try {
+          const res = await fetch("/api/formats", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url, referer }),
+          });
+          const data = await res.json();
+          const formats =
+            res.ok && Array.isArray(data.formats) && data.formats.length
+              ? data.formats
+              : [
+                  { label: "Best Auto (Audio + Video)", value: "bv*+ba/b" },
+                  {
+                    label: "1080p",
+                    value: "bv*[height<=1080]+ba/b[height<=1080]",
+                  },
+                  {
+                    label: "720p",
+                    value: "bv*[height<=720]+ba/b[height<=720]",
+                  },
+                  {
+                    label: "480p",
+                    value: "bv*[height<=480]+ba/b[height<=480]",
+                  },
+                  {
+                    label: "360p",
+                    value: "bv*[height<=360]+ba/b[height<=360]",
+                  },
+                ];
+
+          sel.innerHTML = "";
+          for (const f of formats) {
+            const opt = document.createElement("option");
+            opt.value = f.value;
+            opt.textContent = f.label;
+            sel.appendChild(opt);
+          }
+        } catch {
+          sel.innerHTML =
+            '<option value="bv*+ba/b">Best Auto (Fallback)</option>';
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "1. Check Available Qualities";
+        }
+      };
+
+      function createCard(name, qualityLabel) {
         const el = document.createElement("div");
         el.className = "card";
         el.innerHTML = `
         <div class="card-top">
-          <strong>${name}.mp4</strong>
-          <span class="status">Queued</span>
+          <strong>${name}.mp4 <span style="color:#94a3b8;font-weight:400;">(${qualityLabel})</span></strong>
+          <span class="status">QUEUED</span>
         </div>
         <input class="slider" type="range" min="0" max="100" value="0" disabled />
         <div class="meta">
-          <span class="pct">0%</span>
+          <span class="pct">0.0%</span>
           <span class="speed">-</span>
           <span class="eta">ETA: --:--</span>
           <span class="timer">Elapsed: 00:00</span>
         </div>
+        <div class="err-msg" style="display:none;"></div>
       `;
         listEl.prepend(el);
         return {
-          el,
           status: el.querySelector(".status"),
           slider: el.querySelector(".slider"),
           pct: el.querySelector(".pct"),
           speed: el.querySelector(".speed"),
           eta: el.querySelector(".eta"),
           timer: el.querySelector(".timer"),
+          errMsg: el.querySelector(".err-msg"),
         };
       }
 
@@ -172,20 +301,20 @@ lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
         }
       }
 
-      async function startJob({ name, url, referer, ui }) {
+      async function startJob({ name, url, referer, quality, reencode, ui }) {
         const startedAt = Date.now();
         const timerId = setInterval(() => {
           const elapsed = Math.floor((Date.now() - startedAt) / 1000);
           ui.timer.textContent = `Elapsed: ${fmtTime(elapsed)}`;
         }, 1000);
 
-        ui.status.textContent = "Starting...";
+        ui.status.textContent = "STARTING";
 
         try {
           const res = await fetch("/api/download", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name, url, referer }),
+            body: JSON.stringify({ name, url, referer, quality, reencode }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "Failed to start");
@@ -194,12 +323,20 @@ lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
             const es = new EventSource(`/api/events/${data.id}`);
             es.onmessage = (e) => {
               const st = JSON.parse(e.data);
-              ui.slider.value = st.percent;
-              ui.pct.textContent = `${st.percent.toFixed(1)}%`;
+              const pct = Number(st.percent || 0);
+              ui.slider.value = pct;
+              ui.pct.textContent = `${pct.toFixed(1)}%`;
               ui.speed.textContent = st.speed || "-";
               ui.eta.textContent = `ETA: ${st.eta || "--:--"}`;
-              ui.status.textContent = st.status.toUpperCase();
-              ui.status.className = `status ${st.status}`;
+              ui.status.textContent = String(
+                st.status || "queued",
+              ).toUpperCase();
+              ui.status.className = `status ${st.status || ""}`;
+
+              if (st.error) {
+                ui.errMsg.style.display = "block";
+                ui.errMsg.textContent = st.error;
+              }
 
               if (st.status === "done" || st.status === "error") {
                 clearInterval(timerId);
@@ -217,15 +354,23 @@ lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
           clearInterval(timerId);
           ui.status.textContent = "ERROR";
           ui.status.className = "status error";
+          ui.errMsg.style.display = "block";
+          ui.errMsg.textContent = err.message;
         }
       }
 
       document.getElementById("startBtn").onclick = () => {
         const raw = document.getElementById("links").value.trim();
+        if (!raw) return alert("Kam az kam 1 link paste karein.");
+
         const referer =
           document.getElementById("referer").value.trim() ||
           "https://fast.wistia.net/";
-        if (!raw) return;
+        const qualitySel = document.getElementById("quality");
+        const quality = qualitySel.value;
+        const qualityLabel =
+          qualitySel.options[qualitySel.selectedIndex]?.textContent || "Auto";
+        const reencode = document.getElementById("reencode").checked;
 
         const lines = raw
           .split("\n")
@@ -239,8 +384,8 @@ lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
             name = parts[0].trim() || name;
             url = parts.slice(1).join("|").trim();
           }
-          const ui = createCard(name, url);
-          queue.push({ name, url, referer, ui });
+          const ui = createCard(name, qualityLabel);
+          queue.push({ name, url, referer, quality, reencode, ui });
         });
 
         document.getElementById("links").value = "";
