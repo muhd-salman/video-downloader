@@ -1,0 +1,251 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Local Batch m3u8 Downloader</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 860px;
+        margin: 32px auto;
+        padding: 0 16px;
+        background: #0f1115;
+        color: #f1f5f9;
+      }
+      h2 {
+        margin-bottom: 6px;
+      }
+      .hint {
+        color: #94a3b8;
+        font-size: 13px;
+        margin-bottom: 14px;
+      }
+      textarea,
+      input,
+      select,
+      button {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px;
+        margin: 6px 0;
+        border-radius: 8px;
+        border: 1px solid #2b3242;
+        background: #181c24;
+        color: #fff;
+        font-size: 14px;
+      }
+      textarea {
+        height: 140px;
+        font-family: ui-monospace, monospace;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      .row > * {
+        flex: 1;
+      }
+      button {
+        background: #2563eb;
+        border: none;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1d4ed8;
+      }
+      .card {
+        background: #181c24;
+        border: 1px solid #2b3242;
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin-top: 10px;
+      }
+      .card-top {
+        display: flex;
+        justify-content: space-between;
+        font-size: 14px;
+        margin-bottom: 6px;
+      }
+      .slider {
+        width: 100%;
+        accent-color: #22c55e;
+      }
+      .meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        color: #94a3b8;
+        margin-top: 4px;
+      }
+      .done {
+        color: #22c55e;
+      }
+      .error {
+        color: #ef4444;
+      }
+      .merging {
+        color: #facc15;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>Local Batch HLS / m3u8 Downloader</h2>
+    <div class="hint">
+      Har line mein 1 link dalein. Naam dena ho to
+      <code>lecture1 | https://...m3u8</code> likhein.
+    </div>
+
+    <textarea
+      id="links"
+      placeholder="lecture1 | https://embed-ssl.wistia.com/deliveries/abc.m3u8
+lecture2 | https://embed-ssl.wistia.com/deliveries/yyyy.m3u8"
+    ></textarea>
+
+    <div class="row">
+      <input
+        id="referer"
+        value="https://fast.wistia.net/"
+        placeholder="Referer header"
+      />
+      <select id="concurrency">
+        <option value="2">2 parallel (Safe)</option>
+        <option value="3" selected>3 parallel (Balanced)</option>
+        <option value="5">5 parallel (Fast net)</option>
+        <option value="12">All at once (Up to 12)</option>
+      </select>
+    </div>
+
+    <button id="startBtn">Start Batch Download to ~/Downloads</button>
+    <div id="list"></div>
+
+    <script>
+      const listEl = document.getElementById("list");
+      const queue = [];
+      let activeCount = 0;
+
+      function fmtTime(sec) {
+        const m = String(Math.floor(sec / 60)).padStart(2, "0");
+        const s = String(sec % 60).padStart(2, "0");
+        return `${m}:${s}`;
+      }
+
+      function createCard(name, url) {
+        const el = document.createElement("div");
+        el.className = "card";
+        el.innerHTML = `
+        <div class="card-top">
+          <strong>${name}.mp4</strong>
+          <span class="status">Queued</span>
+        </div>
+        <input class="slider" type="range" min="0" max="100" value="0" disabled />
+        <div class="meta">
+          <span class="pct">0%</span>
+          <span class="speed">-</span>
+          <span class="eta">ETA: --:--</span>
+          <span class="timer">Elapsed: 00:00</span>
+        </div>
+      `;
+        listEl.prepend(el);
+        return {
+          el,
+          status: el.querySelector(".status"),
+          slider: el.querySelector(".slider"),
+          pct: el.querySelector(".pct"),
+          speed: el.querySelector(".speed"),
+          eta: el.querySelector(".eta"),
+          timer: el.querySelector(".timer"),
+        };
+      }
+
+      async function runNext() {
+        const maxParallel =
+          parseInt(document.getElementById("concurrency").value, 10) || 3;
+        while (activeCount < maxParallel && queue.length > 0) {
+          const item = queue.shift();
+          activeCount++;
+          startJob(item).finally(() => {
+            activeCount--;
+            runNext();
+          });
+        }
+      }
+
+      async function startJob({ name, url, referer, ui }) {
+        const startedAt = Date.now();
+        const timerId = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+          ui.timer.textContent = `Elapsed: ${fmtTime(elapsed)}`;
+        }, 1000);
+
+        ui.status.textContent = "Starting...";
+
+        try {
+          const res = await fetch("/api/download", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, url, referer }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Failed to start");
+
+          await new Promise((resolve) => {
+            const es = new EventSource(`/api/events/${data.id}`);
+            es.onmessage = (e) => {
+              const st = JSON.parse(e.data);
+              ui.slider.value = st.percent;
+              ui.pct.textContent = `${st.percent.toFixed(1)}%`;
+              ui.speed.textContent = st.speed || "-";
+              ui.eta.textContent = `ETA: ${st.eta || "--:--"}`;
+              ui.status.textContent = st.status.toUpperCase();
+              ui.status.className = `status ${st.status}`;
+
+              if (st.status === "done" || st.status === "error") {
+                clearInterval(timerId);
+                es.close();
+                resolve();
+              }
+            };
+            es.onerror = () => {
+              clearInterval(timerId);
+              es.close();
+              resolve();
+            };
+          });
+        } catch (err) {
+          clearInterval(timerId);
+          ui.status.textContent = "ERROR";
+          ui.status.className = "status error";
+        }
+      }
+
+      document.getElementById("startBtn").onclick = () => {
+        const raw = document.getElementById("links").value.trim();
+        const referer =
+          document.getElementById("referer").value.trim() ||
+          "https://fast.wistia.net/";
+        if (!raw) return;
+
+        const lines = raw
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        lines.forEach((line, idx) => {
+          let name = `video_${Date.now()}_${idx + 1}`;
+          let url = line;
+          if (line.includes("|")) {
+            const parts = line.split("|");
+            name = parts[0].trim() || name;
+            url = parts.slice(1).join("|").trim();
+          }
+          const ui = createCard(name, url);
+          queue.push({ name, url, referer, ui });
+        });
+
+        document.getElementById("links").value = "";
+        runNext();
+      };
+    </script>
+  </body>
+</html>
